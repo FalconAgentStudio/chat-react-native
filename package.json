@@ -1,0 +1,84 @@
+{
+  "name": "@falconstudio/chat-react-native",
+  "version": "0.1.1",
+  "description": "An agent's chat for React Native: text, files, voice calls and camera.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FalconAgentStudio/chat-react-native.git"
+  },
+  "keywords": [
+    "react-native",
+    "expo",
+    "chat"
+  ],
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./native": {
+      "types": "./dist/types/native/index.d.ts",
+      "default": "./dist/native.js"
+    },
+    "./calls": {
+      "types": "./dist/types/calls.d.ts",
+      "default": "./dist/calls.js"
+    },
+    "./contract": {
+      "types": "./dist/types/contract.d.ts",
+      "default": "./dist/contract.js"
+    },
+    "./app.plugin.js": "./app.plugin.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "app.plugin.js",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "base64-js": "^1.5.1"
+  },
+  "peerDependencies": {
+    "expo": "~58.1.5",
+    "expo-audio": "~58.0.12",
+    "expo-camera": "~58.0.15",
+    "expo-crypto": "~58.0.9",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.18",
+    "expo-image-manipulator": "~58.0.16",
+    "expo-image-picker": "~58.0.10",
+    "expo-keep-awake": "~58.0.4",
+    "expo-secure-store": "~58.0.4",
+    "expo-video": "~58.0.14",
+    "react": "~19.3.0",
+    "react-native": ">=0.88.2 <0.90.0",
+    "react-native-audio-api": "^1.0.3",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "~15.16.0",
+    "react-native-webrtc": "^155.0.2"
+  },
+  "peerDependenciesMeta": {
+    "expo-camera": {
+      "optional": true
+    },
+    "expo-keep-awake": {
+      "optional": true
+    },
+    "react-native-audio-api": {
+      "optional": true
+    },
+    "react-native-webrtc": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
