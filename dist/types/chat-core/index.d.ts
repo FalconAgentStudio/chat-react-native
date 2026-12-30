@@ -6,3 +6,5 @@ export * from "./captions.js";
 export * from "./person.js";
 export * from "./owner.js";
 export { mayHoldCode } from "./codeDigits.js";
+export { takeVars, varHeaders } from "./vars.js";
+export type { Vars, VarsProblem, VarValue } from "./vars.js";

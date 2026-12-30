@@ -1,5 +1,5 @@
-import type { ChatAddress, CreateNativeCall } from "../contract.js";
-export interface FalconChatProps extends ChatAddress {
+import type { ChatAddress, ChatHooks, CreateNativeCall } from "../contract.js";
+export interface FalconChatProps extends ChatAddress, ChatHooks {
     /** Draws a close button in the header. */
     readonly onClose?: () => void;
     /** `createNativeCall` from this package's `calls` entry. Omitted, there are

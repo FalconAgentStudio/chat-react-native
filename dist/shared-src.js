@@ -1779,6 +1779,53 @@ function parse$1(data) {
 		return null;
 	}
 }
+function variableHeader(name) {
+	return "Falcon-Var-" + name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").split(/[-_\s]+/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join("-");
+}
+var VARIABLE_HEADER_BYTES = 1024;
+var VARIABLE_INPUT_BYTES = 8192;
+function varHeaders(vars) {
+	const headers = {};
+	const names = new Map();
+	let total = 0;
+	for (const [name, value] of Object.entries(vars)) {
+		if (value === void 0) continue;
+		const header = variableHeader(name);
+		const key = header.toLowerCase();
+		if (!/^falcon-var-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key)) throw new TypeError(`"${name}" cannot be the name of a variable.`);
+		const other = names.get(key);
+		if (other !== void 0) throw new TypeError(`"${other}" and "${name}" are the same variable.`);
+		if (![
+			"string",
+			"number",
+			"boolean"
+		].includes(typeof value) || typeof value === "number" && !Number.isFinite(value)) throw new TypeError(`The variable "${name}" must be a string, a number or a boolean.`);
+		let text;
+		try {
+			text = encodeURIComponent(String(value));
+		} catch {
+			throw new TypeError(`The variable "${name}" is not valid text.`);
+		}
+		if (text.length > 1024) throw new RangeError(`The variable "${name}" is over ${VARIABLE_HEADER_BYTES} bytes once encoded.`);
+		total += text.length;
+		if (total > 8192) throw new RangeError(`The variables are over ${VARIABLE_INPUT_BYTES} bytes together once encoded.`);
+		names.set(key, name);
+		headers[header] = text;
+	}
+	return {
+		headers,
+		names
+	};
+}
+function ignoredVars(answer, sent) {
+	return (answer.headers.get("Falcon-Ignored-Vars") ?? "").split(",").flatMap((header) => sent.names.get(header.trim().toLowerCase()) ?? []);
+}
+function takeVars(vars) {
+	const own = Object.freeze({ ...vars });
+	varHeaders(own);
+	return own;
+}
+var NO_VARS = Object.freeze({});
 var ChatProblem = class extends Error {
 	name = "ChatProblem";
 };
@@ -1818,6 +1865,36 @@ async function connect(options) {
 	};
 	const mark = personMark(options.agent);
 	let from = options;
+	let vars = takeVars(options.vars ?? NO_VARS);
+	let arriving;
+	const untoldVars = [];
+	const toldVars = new Set();
+	const notTaken = (kind, among) => {
+		const names = among.filter((name) => !toldVars.has(kind + name));
+		if (names.length === 0) return;
+		for (const name of names) toldVars.add(kind + name);
+		if (listeners.get("vars")?.size) emit("vars", {
+			kind,
+			names
+		});
+		else untoldVars.push({
+			kind,
+			names
+		});
+	};
+	const startWith = async (how, proof) => {
+		const own = vars;
+		const sent = varHeaders(own);
+		try {
+			return await start(call, base, how, void 0, proof, sent, (names) => notTaken("ignored", names));
+		} catch (problem) {
+			if (!(problem instanceof VarsRefused)) throw problem;
+			const next = await start(call, base, how, void 0, proof);
+			if (vars === own) vars = NO_VARS;
+			notTaken("refused", [...sent.names.values()]);
+			return next;
+		}
+	};
 	let apart = false;
 	const partFrom = ({ visitorToken: token }) => {
 		const { resume: _r, after: _a, visitorId: _v, visitorToken: _t, ...rest } = options;
@@ -1826,11 +1903,12 @@ async function connect(options) {
 			...token ? { visitorToken: token } : {}
 		};
 	};
-	let held = await start(call, base, options).catch(async (problem) => {
+	let held = await startWith(options).catch(async (problem) => {
 		if (!(problem instanceof PersonChanged)) throw problem;
 		partFrom(problem);
 		apart = true;
-		return await start(call, base, from).catch(() => {
+		vars = NO_VARS;
+		return await startWith(from).catch(() => {
 			throw problem;
 		});
 	});
@@ -1999,6 +2077,7 @@ async function connect(options) {
 		calls.clear();
 	};
 	const discard = () => {
+		vars = NO_VARS;
 		holdSession({
 			session: "",
 			conversation: "",
@@ -2027,8 +2106,10 @@ async function connect(options) {
 		if (held.session && !refused) mark.take(options.randomUUID());
 		over = null;
 		closed = untold = false;
+		const kept = next && !held.session ? vars : NO_VARS;
 		if (next) holdSession(next);
 		else discard();
+		vars = arriving ?? kept;
 		owner = to;
 		try {
 			emit("replaced", held.conversation, refused);
@@ -2278,7 +2359,7 @@ async function connect(options) {
 		replace(to);
 	};
 	const begin = async (before, to, proof) => {
-		const next = await start(call, base, from, void 0, proof).catch((problem) => {
+		const next = await startWith(from, proof).catch((problem) => {
 			if (proof === void 0 && problem instanceof PersonChanged) partFrom(problem);
 			if (problem instanceof ProofRefused && !held.session) startApartFor(to);
 			throw problem;
@@ -2287,10 +2368,12 @@ async function connect(options) {
 		if (!next.session || !next.conversation || next.conversation === before || next.resumed) throw changed();
 		return take(next, to);
 	};
-	const signIn = async (proof) => {
+	const signIn = async (proof, theirVars) => {
 		const who = keyOf(proof);
+		arriving = theirVars;
 		try {
 			if (!await identify(proof, who)) return false;
+			if (theirVars !== void 0 && !gone) vars = theirVars;
 		} catch (problem) {
 			if (gone) throw problem;
 			const silent = problem instanceof ProofUnknown;
@@ -2300,6 +2383,8 @@ async function connect(options) {
 				if (!silent && !unsure && named === who && owner.person !== who) name(owner.person, true);
 			}
 			throw problem;
+		} finally {
+			arriving = void 0;
 		}
 		unsure = false;
 		judge(who, "accepted");
@@ -2314,7 +2399,10 @@ async function connect(options) {
 		const before = held.conversation;
 		const { owner: theirs } = whoseChat(ownerNow(), who, "other");
 		if (held.session ? judge(who, "asked").chat === "new" : owner.person !== "" && owner.person !== who) replace(theirs);
-		if (!held.session) owner = theirs;
+		if (!held.session) {
+			owner = theirs;
+			vars = arriving ?? vars;
+		}
 		tried = proof;
 		if (typeof proof === "string" && proof === proven?.proof && held.session && over === null && !unsure) {
 			if (held.identity) emit("identity", held.identity);
@@ -2407,6 +2495,12 @@ async function connect(options) {
 			const set = listeners.get(event) ?? new Set();
 			set.add(listener);
 			listeners.set(event, set);
+			if (event === "vars" && untoldVars.length > 0) {
+				const problems = untoldVars.splice(0);
+				queueMicrotask(() => {
+					for (const problem of problems) listener(problem);
+				});
+			}
 			if (event === "ended" && untold) {
 				untold = false;
 				queueMicrotask(() => {
@@ -2443,6 +2537,12 @@ async function connect(options) {
 				check();
 			};
 			const outgoing = typeof message === "string" ? { text: message } : message;
+			const { context } = outgoing;
+			const carried = vars;
+			let sentVars = varHeaders(Object.fromEntries(Object.entries({
+				...vars,
+				...outgoing.vars
+			}).filter(([name]) => !(context && Object.hasOwn(context, name)))));
 			const attachments = [];
 			const audioLimit = (outgoing.files ?? []).some((file) => isChatAudio(file.type)) ? audioLimitFor(options.uploadEntry) : void 0;
 			for (const file of outgoing.files ?? []) attachments.push({ upload_id: await upload(call, base, {
@@ -2458,7 +2558,7 @@ async function connect(options) {
 			if (!sentVisitorToken && visitorToken) body["visitor_token"] = visitorToken;
 			if (attachments.length > 0) body["attachments"] = attachments;
 			if (outgoing.context !== void 0) body["context"] = outgoing.context;
-			const key = options.randomUUID();
+			let key = options.randomUUID();
 			const payload = JSON.stringify(body);
 			const post = async () => {
 				while (identifying) await identifying.catch(() => void 0);
@@ -2468,7 +2568,8 @@ async function connect(options) {
 					headers: {
 						Authorization: "Bearer " + own.bearer,
 						"Content-Type": "application/json",
-						"Idempotency-Key": key
+						"Idempotency-Key": key,
+						...sentVars.headers
 					},
 					body: payload,
 					signal: own.messages.signal
@@ -2488,8 +2589,22 @@ async function connect(options) {
 					if (stopped(own)) return answer;
 					return post();
 				};
-				const answer = attachments.length ? await sendWithScan(submit, waitForRetry) : await submit();
-				if (!answer.ok) throw await refusedAnswer(answer, audioLimit);
+				const attempt = () => attachments.length ? sendWithScan(submit, waitForRetry) : submit();
+				let answer = await attempt();
+				let refused = answer.ok ? null : await refusedAnswer(answer, audioLimit);
+				const { names } = sentVars;
+				if (refused !== null && names.size > 0 && [400, 403].includes(answer.status) && !(refused instanceof ChatOver || refused instanceof PersonChanged) && !stopped(own)) {
+					sentVars = NO_HEADERS;
+					key = options.randomUUID();
+					answer = await attempt();
+					refused = answer.ok ? null : await refusedAnswer(answer, audioLimit);
+					if (refused === null && own === authority) {
+						if (outgoing.vars === void 0 && vars === carried) vars = NO_VARS;
+						notTaken("refused", [...names.values()]);
+					}
+				}
+				if (refused !== null) throw refused;
+				if (own === authority) notTaken("ignored", ignoredVars(answer, sentVars));
 				if (conversation === held.conversation) {
 					const accepted = await answer.json().catch(() => null);
 					if (own !== authority || closed) return;
@@ -2569,11 +2684,20 @@ async function connect(options) {
 		get unsure() {
 			return unsure;
 		},
-		identify(proof) {
+		get vars() {
+			return vars;
+		},
+		setVars(next) {
+			const taken = takeVars(next);
+			if (identifying) throw new Error("A sign-in is being checked. Give that person's vars to identify.");
+			vars = taken;
+		},
+		identify(proof, { vars: theirs } = {}) {
+			const theirVars = theirs && takeVars(theirs);
 			checkTab();
 			if (gone) return Promise.reject(over !== null ? new ChatOver("This chat has ended.") : new ChatProblem("This chat was closed."));
 			name(keyOf(proof));
-			return check(() => signIn(proof));
+			return check(() => signIn(proof, theirVars));
 		},
 		doubt() {
 			if (!gone && held.session && judge("", "silent").chat === "hide") name("");
@@ -2594,7 +2718,8 @@ async function connect(options) {
 				return begin(before, owner);
 			});
 		},
-		signOut({ ifNamed = false } = {}) {
+		signOut({ ifNamed = false, vars: next = NO_VARS } = {}) {
+			const nextVars = takeVars(next);
 			const stays = () => ifNamed && whoseChat(ownerNow(), "", "nobody").chat === "keep";
 			if (!identifying && stays()) return Promise.resolve();
 			if (!gone) name("");
@@ -2602,7 +2727,12 @@ async function connect(options) {
 				if (lost()) return false;
 				if (stays()) return true;
 				const before = held.conversation;
-				startApartFor(NOBODY);
+				arriving = nextVars;
+				try {
+					startApartFor(NOBODY);
+				} finally {
+					arriving = void 0;
+				}
 				return begin(before, NOBODY);
 			});
 		},
@@ -2638,7 +2768,7 @@ async function connect(options) {
 		}
 	};
 }
-async function start(call, base, options, renewing, proof) {
+async function start(call, base, options, renewing, proof, vars, ignored) {
 	if (proof === void 0 && options.session !== void 0 && renewing === void 0) return await options.session();
 	const resuming = renewing === void 0 && proof === void 0 ? options.resume : void 0;
 	const body = renewing ? { conversation: renewing.conversation } : resuming !== void 0 ? { resume: resuming } : {};
@@ -2657,7 +2787,8 @@ async function start(call, base, options, renewing, proof) {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
-			...renewing === void 0 ? {} : { Authorization: "Bearer " + renewing.session }
+			...renewing === void 0 ? {} : { Authorization: "Bearer " + renewing.session },
+			...vars?.headers
 		},
 		credentials: options.withCredentials === true ? "include" : "omit",
 		body: JSON.stringify(body)
@@ -2665,15 +2796,19 @@ async function start(call, base, options, renewing, proof) {
 	if (answer.status === 400 && body["resume"] && body["visitor_id"]) return await start(call, base, {
 		...options,
 		visitorId: ""
-	}, renewing);
+	}, renewing, proof, vars, ignored);
 	if (!answer.ok) {
 		const { gone, reason } = await refusal(answer);
+		if (!gone && vars?.names.size && [400, 403].includes(answer.status)) throw new VarsRefused();
 		if (proof !== void 0 && answer.status === 401 && !gone) throw reason === TOKEN_USED ? new ProofUnknown() : new ProofRefused();
 		const unknown = answer.status === 401 || answer.status === 400;
 		throw gone ?? (resuming !== void 0 && unknown ? new ChatOver("This chat has ended.") : new ChatProblem("No session."));
 	}
+	if (vars) ignored?.(ignoredVars(answer, vars));
 	return await answer.json();
 }
+var NO_HEADERS = varHeaders(NO_VARS);
+var VarsRefused = class extends Error {};
 async function endOnServer(call, base, session) {
 	const answer = await call(base + "/v1/sessions/" + session.session + "/end", {
 		method: "POST",
@@ -2861,4 +2996,4 @@ function parse(data) {
 function said(problem) {
 	return problem instanceof ChatProblem ? problem.message : "The connection was lost.";
 }
-export { connect as a, audioMutedRemembered as c, floatLevel as d, fitWithin as f, writeOwner as g, namedOnly as h, chatUploadAccept as i, rememberAudioMuted as l, carries as m, ChatProblem as n, HeldTyping as o, frameWithinBounds as p, PersonChanged as r, VoiceProblem as s, ChatOver as t, SILENT as u };
+export { namedOnly as _, connect as a, HeldTyping as c, rememberAudioMuted as d, SILENT as f, carries as g, frameWithinBounds as h, chatUploadAccept as i, VoiceProblem as l, fitWithin as m, ChatProblem as n, takeVars as o, floatLevel as p, PersonChanged as r, varHeaders as s, ChatOver as t, audioMutedRemembered as u, personKey as v, writeOwner as y };

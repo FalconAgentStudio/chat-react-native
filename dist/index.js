@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, AppState, FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
-import { c as audioMutedRemembered, g as writeOwner, h as namedOnly, i as chatUploadAccept, l as rememberAudioMuted, m as carries, n as ChatProblem, o as HeldTyping, r as PersonChanged, s as VoiceProblem, t as ChatOver, u as SILENT } from "./shared-src.js";
+import { _ as namedOnly, c as HeldTyping, d as rememberAudioMuted, f as SILENT, g as carries, i as chatUploadAccept, l as VoiceProblem, n as ChatProblem, o as takeVars, r as PersonChanged, s as varHeaders, t as ChatOver, u as audioMutedRemembered, v as personKey, y as writeOwner } from "./shared-src.js";
 import Svg, { Path } from "react-native-svg";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { i as secureChatStore, n as connectNative, r as pickFiles, t as chatFetch } from "./shared-native.js";
@@ -1255,6 +1255,171 @@ function compositionFrom(found, baseUrl) {
 		} : null
 	};
 }
+function deliver(to, event) {
+	if (to === void 0) return;
+	try {
+		to(event);
+	} catch {}
+}
+function guarded(name, call, fallback, report) {
+	try {
+		return call();
+	} catch (thrown) {
+		report({
+			type: "client.override_failed",
+			override: name,
+			reason: "threw",
+			...thrown instanceof Error ? { error: thrown.message } : {}
+		});
+		return fallback();
+	}
+}
+async function guardedAsync(name, call, fallback, report) {
+	try {
+		return await call();
+	} catch (thrown) {
+		report({
+			type: "client.override_failed",
+			override: name,
+			reason: "threw",
+			...thrown instanceof Error ? { error: thrown.message } : {}
+		});
+		return fallback;
+	}
+}
+function translated(words, overrides, report) {
+	const translate = overrides?.translate;
+	if (translate === void 0) return words;
+	const laid = Object.fromEntries(Object.entries(words));
+	for (const [key, value] of Object.entries(words)) {
+		if (typeof value !== "string") continue;
+		laid[key] = guarded("translate", () => {
+			const said = translate(key, value);
+			return typeof said === "string" ? said : value;
+		}, () => value, report);
+	}
+	return laid;
+}
+var NONE$1 = Object.freeze({});
+var keyOf = (vars) => vars === void 0 ? "" : JSON.stringify(Object.entries(vars).map(([name, value]) => [
+	name,
+	typeof value,
+	String(value)
+]).sort(([a = ""], [b = ""]) => a < b ? -1 : 1));
+var HeldVars = class {
+	#key = "";
+	#mine = NONE$1;
+	#by;
+	#chat = null;
+	#agent = "";
+	#sent = NONE$1;
+	#owed = false;
+	#waiting = null;
+	#tell;
+	constructor(tell) {
+		this.#tell = tell;
+	}
+	give(vars) {
+		const key = keyOf(vars);
+		if (key === this.#key) return;
+		this.#key = key;
+		const next = this.#checked(vars ?? NONE$1);
+		const chat = this.#chat;
+		if (chat === null || this.#owed) {
+			this.#mine = next;
+			this.#by = void 0;
+		} else if (chat.identifying || chat.unsure) this.#waiting = {
+			vars: next,
+			by: chat.named
+		};
+		else chat.setVars(next);
+	}
+	toConnect(agent, asks = false, kept = false) {
+		if (this.#chat !== null) this.closed(this.#chat);
+		this.#agent = agent;
+		this.#waiting = null;
+		this.#owed = asks && (kept || Boolean(this.#by));
+		this.#sent = this.#mine;
+		return this.#owed ? NONE$1 : this.#mine;
+	}
+	opened(chat) {
+		this.#chat = chat;
+		if (!this.#owed && this.#mine !== this.#sent) chat.setVars(this.#mine);
+		chat.on("vars", (problem) => this.#tell(problem));
+		chat.on("identifying", (busy, outcome) => {
+			if (busy || this.#chat !== chat) return;
+			if (outcome === "passed") this.#settle(chat);
+			const waiting = this.#waiting;
+			if (waiting === null || chat.unsure || chat.identifying) return;
+			this.#waiting = null;
+			if (waiting.by === chat.named) chat.setVars(waiting.vars);
+		});
+	}
+	closed(chat) {
+		if (this.#chat !== chat) return;
+		if (!this.#owed) {
+			this.#mine = chat.vars;
+			this.#by = chat.named;
+		}
+		this.#chat = null;
+		this.#waiting = null;
+	}
+	left() {
+		if (this.#owed && this.#by === void 0) return;
+		this.#mine = NONE$1;
+		this.#by = void 0;
+		this.#owed = false;
+	}
+	async says(chat, proof) {
+		const person = proof === "" ? "" : personKey(this.#agent, proof);
+		const given = this.#owed && this.#fits(person) ? { vars: this.#mine } : {};
+		if (proof === "") await chat.signOut({
+			ifNamed: true,
+			...given
+		});
+		else await chat.identify(proof, given);
+		this.#settle(chat);
+	}
+	sendable(chat, message) {
+		if (message.vars === void 0) return message;
+		try {
+			varHeaders({
+				...chat.vars,
+				...message.vars
+			});
+			return message;
+		} catch (problem) {
+			this.#invalid(problem);
+			const { vars: _left, ...rest } = message;
+			return rest;
+		}
+	}
+	#fits(person) {
+		return this.#by === void 0 || carries(this.#by, person);
+	}
+	#settle(chat) {
+		if (!this.#owed || this.#chat !== chat) return;
+		if (chat.identifying || chat.unsure) return;
+		this.#owed = false;
+		if (this.#fits(chat.named)) chat.setVars(this.#mine);
+		this.#mine = NONE$1;
+		this.#by = void 0;
+	}
+	#invalid(problem) {
+		this.#tell({
+			kind: "invalid",
+			error: problem instanceof Error ? problem.message : ""
+		});
+	}
+	#checked(vars) {
+		try {
+			return takeVars(vars);
+		} catch (problem) {
+			this.#invalid(problem);
+			return NONE$1;
+		}
+	}
+};
 var PATHS = {
 	attach: "M20 11.5 11.7 19.8a5 5 0 0 1-7-7l8.3-8.3a3.3 3.3 0 1 1 4.7 4.7l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7",
 	more: "M5 12h.1M12 12h.1M19 12h.1",
@@ -2666,6 +2831,18 @@ var styles$1 = StyleSheet.create({
 });
 var THINKING_MS = 6e4;
 var DAY_MS = 864e5;
+var APP_WAIT_MS = 15e3;
+async function inTime(name, ask) {
+	let limit;
+	try {
+		return await Promise.race([(async () => ask())(), new Promise((_, reject) => {
+			limit = setTimeout(() => reject(new TooSlow(`${name} did not answer in time.`)), APP_WAIT_MS);
+		})]);
+	} finally {
+		clearTimeout(limit);
+	}
+}
+var TooSlow = class extends Error {};
 function useComposition({ agent, baseUrl, site }) {
 	const [reading, setReading] = useState({ kind: "loading" });
 	const [attempt, setAttempt] = useState(0);
@@ -2695,7 +2872,7 @@ function useComposition({ agent, baseUrl, site }) {
 	};
 }
 var NONE = [];
-function useChat(address, composition, words, call, onLeave) {
+function useChat(address, composition, words, call, onLeave, hooks = {}) {
 	const { agent, baseUrl, site, person: signedIn, session } = address;
 	const scope = useMemo(() => ({
 		agent,
@@ -2744,13 +2921,60 @@ function useChat(address, composition, words, call, onLeave) {
 	const latest = useRef({
 		session,
 		words,
-		onLeave
+		onLeave,
+		hooks
 	});
 	latest.current = {
 		session,
 		words,
-		onLeave
+		onLeave,
+		hooks
 	};
+	const [heldVars] = useState(() => new HeldVars((told) => deliver(latest.current.hooks.onVarsProblem, told)));
+	useEffect(() => heldVars.give(hooks.vars), [heldVars, hooks.vars]);
+	const [asking, setAsking] = useState(false);
+	const cleared = useRef(true);
+	const failed = useCallback((failure) => deliver(latest.current.hooks.overrides?.track, failure), []);
+	const withText = composition.analytics.include_message_text;
+	const events = useRef({
+		began: 0,
+		turns: 0,
+		over: false
+	});
+	const counted = useRef(new Set());
+	const raise = useCallback((event) => {
+		const { onEvent, overrides } = latest.current.hooks;
+		deliver(onEvent, event);
+		deliver(overrides?.track, event);
+	}, []);
+	const started = useCallback((conversation) => {
+		raise({
+			type: "conversation.started",
+			conversation,
+			agent,
+			channel: "widget",
+			page_url: ""
+		});
+	}, [agent, raise]);
+	const turn = useCallback((one, direction, id, text) => {
+		if (counted.current.has(id)) return;
+		counted.current.add(id);
+		events.current.turns += 1;
+		raise({
+			type: "message",
+			direction,
+			id,
+			length: text.length,
+			conversation: one.conversation,
+			at: new Date().toISOString(),
+			...withText ? { text } : {}
+		});
+	}, [raise, withText]);
+	const askWho = useCallback(async () => {
+		const ask = latest.current.hooks.overrides?.getIdentity;
+		if (ask === void 0) return null;
+		return guardedAsync("getIdentity", async () => await inTime("getIdentity", ask) ?? "", null, failed);
+	}, [failed]);
 	const place = useRef(null);
 	const proven = useRef(void 0);
 	const owner = useRef("");
@@ -2781,6 +3005,12 @@ function useChat(address, composition, words, call, onLeave) {
 	const leavePerson = useCallback(() => {
 		who.current += 1;
 		latest.current.onLeave();
+		heldVars.left();
+		events.current = {
+			began: Date.now(),
+			turns: 0,
+			over: false
+		};
 		place.current = null;
 		proven.current = void 0;
 		owner.current = "";
@@ -2793,7 +3023,7 @@ function useChat(address, composition, words, call, onLeave) {
 		setSending(false);
 		setAwaiting(null);
 		setEnded(false);
-	}, [scope]);
+	}, [scope, heldVars]);
 	useEffect(() => {
 		let live = true;
 		let made = null;
@@ -2820,11 +3050,16 @@ function useChat(address, composition, words, call, onLeave) {
 				} : fresh ? keptWords.load(scope) : null;
 				if (!fresh) keptWords.forget(scope);
 				const mine = latest.current.session;
+				const asks = latest.current.hooks.overrides?.getIdentity !== void 0;
+				if (!asks) cleared.current = true;
+				else if (was === null) cleared.current = false;
+				setAsking(!cleared.current);
 				const open = (resume) => connectNative({
 					agent,
 					baseUrl,
 					site,
 					uploadEntry: upload,
+					vars: heldVars.toConnect(agent, asks, kept !== null),
 					...mine === void 0 ? {} : { session: mine },
 					...kept?.visitorId ? { visitorId: kept.visitorId } : {},
 					...kept?.visitorToken ? { visitorToken: kept.visitorToken } : {},
@@ -2852,6 +3087,7 @@ function useChat(address, composition, words, call, onLeave) {
 				});
 				if (!live) return one.close();
 				made = one;
+				heldVars.opened(one);
 				if (one.apart) {
 					const { current } = owner;
 					leavePerson();
@@ -2870,6 +3106,12 @@ function useChat(address, composition, words, call, onLeave) {
 					messages: carried
 				};
 				setMessages(() => carried);
+				if (!same) events.current = {
+					began: Date.now(),
+					turns: 0,
+					over: false
+				};
+				for (const { id } of carried) counted.current.add(id);
 				setAnswering(one.answering);
 				one.on("state", (next) => {
 					setState(next);
@@ -2893,7 +3135,13 @@ function useChat(address, composition, words, call, onLeave) {
 				one.on("message", (message) => {
 					if (whole && message.from === "agent" && !message.done) return;
 					setMessages((held) => withMessage(held, message));
+					if (message.from !== "agent" || !message.done) return;
+					turn(one, "out", message.id, message.text);
 				});
+				one.on("identity", ({ proof }) => raise({
+					type: "identified",
+					proof
+				}));
 				one.on("visitorFinal", ({ id, text }) => setMessages((held) => confirmVisitor(held, id, text)));
 				one.on("moved", keepPlace);
 				let current = one.conversation;
@@ -2911,6 +3159,7 @@ function useChat(address, composition, words, call, onLeave) {
 					keepPlace();
 					setAnswering(one.answering);
 					if (conversation === "") setState("connecting");
+					else started(conversation);
 				});
 				one.on("identifying", (busy, outcome) => {
 					setChecking(busy);
@@ -2922,7 +3171,19 @@ function useChat(address, composition, words, call, onLeave) {
 					else if (one.conversation === "") setState("failed");
 					else if (one.lapsed) joinAgain();
 				});
-				one.on("ended", () => {
+				one.on("ended", ({ reason }) => {
+					const { began, turns, over } = events.current;
+					events.current = {
+						began,
+						turns,
+						over: true
+					};
+					if (!over) raise({
+						type: "conversation.ended",
+						reason,
+						duration: Math.round((Date.now() - began) / 1e3),
+						message_count: turns
+					});
 					setEnded(true);
 					setAwaiting(null);
 					setProblem(null);
@@ -2931,7 +3192,22 @@ function useChat(address, composition, words, call, onLeave) {
 					keptWords.forget(scope);
 					keep(one, "");
 				});
-				setChat(one);
+				if (!one.rejoined) started(one.conversation);
+				if (asks) {
+					setChecking(true);
+					setChat(one);
+					const proof = await askWho();
+					if (!live) return;
+					if (proof === null) one.doubt();
+					else await heldVars.says(one, proof).catch(() => void 0);
+					if (!live) return;
+					setUnsure(one.unsure === true);
+					setChecking(one.identifying);
+					cleared.current = true;
+					setAsking(false);
+				} else setChat(one);
+				const { onReady } = latest.current.hooks;
+				guarded("onReady", () => onReady?.(one, (text) => sayNow.current(one, text)), () => void 0, failed);
 			} catch (thrown) {
 				if (!live) return;
 				setState("failed");
@@ -2940,6 +3216,7 @@ function useChat(address, composition, words, call, onLeave) {
 		})();
 		return () => {
 			live = false;
+			if (made !== null) heldVars.closed(made);
 			made?.close();
 			setChat(null);
 			setChecking(false);
@@ -2998,19 +3275,16 @@ function useChat(address, composition, words, call, onLeave) {
 		last?.from,
 		last?.id
 	]);
-	const send = useCallback((text, files = [], choiceId) => {
-		if (!chat?.conversation || chat.unsure) return;
+	const deliverTo = useCallback((one, message) => {
+		if (!one.conversation || one.unsure) return;
 		const here = stillHere();
 		const id = "visitor-" + String(Date.now()) + "-" + String(++sent.current);
-		setMessages((held) => withVisitor(held, id, text, files));
+		setMessages((held) => withVisitor(held, id, message.text, message.files ?? []));
+		turn(one, "in", id, message.text);
 		setAwaiting(id);
 		setSending(true);
 		setProblem(null);
-		chat.send({
-			text,
-			...files.length === 0 ? {} : { files },
-			...choiceId === void 0 ? {} : { choiceId }
-		}, id).catch((thrown) => {
+		one.send(message, id).catch((thrown) => {
 			if (!here()) return;
 			setMessages((held) => confirmVisitor(confirmVisitor(held, id, null), EARLIER + id, null));
 			setAwaiting(null);
@@ -3019,23 +3293,90 @@ function useChat(address, composition, words, call, onLeave) {
 			if (here()) setSending(false);
 		});
 	}, [
-		chat,
 		setMessages,
+		stillHere,
+		turn
+	]);
+	const openNow = useRef(null);
+	openNow.current = chat;
+	const sendTo = useCallback((one, message, into) => {
+		const edit = latest.current.hooks.overrides?.beforeSend;
+		if (edit === void 0) {
+			if (!message.files?.length && into?.(message.text)) return;
+			return deliverTo(one, message);
+		}
+		const here = stillHere();
+		const { writer } = drafts;
+		setSending(true);
+		(async () => {
+			let late = false;
+			const next = await guardedAsync("beforeSend", () => inTime("beforeSend", () => edit(message)).catch((thrown) => {
+				late = thrown instanceof TooSlow;
+				throw thrown;
+			}), message, failed);
+			if (!here()) return;
+			setSending(false);
+			if (next === null) return;
+			const now = openNow.current;
+			if (late || !now?.conversation || now.identifying || now.unsure) {
+				drafts.giveBack({
+					text: message.text,
+					files: message.files ?? []
+				}, writer);
+				setProblem(latest.current.words.notSent);
+				return;
+			}
+			const edited = heldVars.sendable(now, next);
+			if (!edited.files?.length && into?.(edited.text)) return;
+			deliverTo(now, edited);
+		})();
+	}, [
+		deliverTo,
+		drafts,
+		failed,
+		heldVars,
 		stillHere
 	]);
-	const heard = useCallback((message) => setMessages((held) => withMessage(held, message)), [setMessages]);
+	const sayNow = useRef((_one, _text) => {});
+	sayNow.current = (one, text) => sendTo(one, { text });
+	const send = useCallback((message, into) => {
+		if (chat !== null) sendTo(chat, message, into);
+	}, [chat, sendTo]);
+	const post = useCallback((message) => {
+		if (chat !== null) deliverTo(chat, message);
+	}, [chat, deliverTo]);
+	const heard = useCallback((message) => {
+		setMessages((held) => withMessage(held, message));
+		if (chat !== null) turn(chat, message.from === "agent" ? "out" : "in", message.id, message.text);
+	}, [
+		chat,
+		setMessages,
+		turn
+	]);
 	const connectAgain = useCallback(() => setGeneration((was) => was + 1), []);
 	const retry = useCallback(() => {
 		setProblem(null);
 		setDropped(null);
 		if (chat?.unsure || chat?.conversation === "") {
 			setState("connecting");
-			chat.startAgain().catch(() => void 0);
+			setChecking(true);
+			(async () => {
+				const here = stillHere();
+				const proof = chat.unsure ? await askWho() : null;
+				if (!here()) return;
+				await (proof ? heldVars.says(chat, proof) : chat.startAgain());
+			})().catch(() => void 0).finally(() => setChecking(chat.identifying));
 			return;
 		}
 		if (chat !== null && !chat.lapsed) chat.reopen();
 		else connectAgain();
-	}, [chat, connectAgain]);
+	}, [
+		chat,
+		connectAgain,
+		askWho,
+		heldVars,
+		stillHere
+	]);
 	const startAfresh = useCallback(async () => {
 		if (chat?.unsure || chat?.identifying) {
 			const { conversation } = chat;
@@ -3071,17 +3412,18 @@ function useChat(address, composition, words, call, onLeave) {
 	return {
 		chat,
 		state: unsure ? "failed" : state,
-		messages: unsure ? NONE : messages,
-		answering: unsure ? null : answering,
+		messages: unsure || asking ? NONE : messages,
+		answering: unsure || asking ? null : answering,
 		problem: unsure ? latest.current.words.signInUnknown : problem ?? dropped ?? (state === "failed" ? latest.current.words.failed : null),
 		sending,
 		awaiting,
-		ended: ended && !unsure,
+		ended: ended && !unsure && !asking,
 		ready: !!chat?.conversation && !checking && !unsure,
 		unsure,
 		person,
 		drafts,
 		send,
+		post,
 		heard,
 		end,
 		startAfresh,
@@ -3122,7 +3464,11 @@ function FalconChat(props) {
 }
 function Opening(props) {
 	const dark = useColorScheme() === "dark";
-	const words = useMemo(() => phoneWords(props.locale), [props.locale]);
+	const { overrides, locale } = props;
+	const track = useRef(overrides?.track);
+	track.current = overrides?.track;
+	const translate = overrides?.translate;
+	const words = useMemo(() => translated(phoneWords(locale), translate === void 0 ? void 0 : { translate }, (failure) => deliver(track.current, failure)), [locale, translate]);
 	const reading = useComposition(props);
 	const composition = reading.kind === "read" ? reading.composition : null;
 	const theme = useMemo(() => chatTheme(composition ?? NOTHING_READ, dark, props.font), [
@@ -3188,13 +3534,19 @@ var HOST = {
 		look(10);
 	})
 };
-function Conversation({ composition, call, theme, words, onClose, keyboardOffset = 0, ...address }) {
+function Conversation({ composition, call, theme, words, onClose, keyboardOffset = 0, vars, onVarsProblem, onReady, onEvent, overrides, ...address }) {
 	const { entry, webChat, skin } = composition;
 	const insets = useSafeAreaInsets();
 	const typing = useKeyboardShown();
 	const dropCall = useRef(() => void 0);
-	const open = useChat(address, composition, words, call, useCallback(() => dropCall.current(), []));
-	const { chat, messages, heard, send, ended } = open;
+	const open = useChat(address, composition, words, call, useCallback(() => dropCall.current(), []), {
+		...vars === void 0 ? {} : { vars },
+		...onVarsProblem === void 0 ? {} : { onVarsProblem },
+		...onReady === void 0 ? {} : { onReady },
+		...onEvent === void 0 ? {} : { onEvent },
+		...overrides === void 0 ? {} : { overrides }
+	});
+	const { chat, messages, heard, send, post, ended } = open;
 	const [ending, setEnding] = useState(false);
 	const onTurn = useCallback((turn) => heard({
 		id: turn.id,
@@ -3211,7 +3563,7 @@ function Conversation({ composition, call, theme, words, onClose, keyboardOffset
 		choices: entry.voices ?? [],
 		defaultVoice: entry.defaultVoice,
 		onTurn,
-		onReturned: (text) => send(text),
+		onReturned: (text) => post({ text }),
 		beforeStart: () => {
 			leftBefore.current = call?.left ?? 0;
 		},
@@ -3225,9 +3577,13 @@ function Conversation({ composition, call, theme, words, onClose, keyboardOffset
 	const busy = open.sending || ending || !open.ready;
 	const suggestions = inCall || busy ? [] : last === void 0 ? entry.suggestedQuestions : last.from === "agent" && last.done ? last.quickReplies ?? [] : [];
 	const uploadEntry = useMemo(() => uploadEntryFor(entry, webChat), [entry, webChat]);
+	const liveCall = useRef(null);
+	liveCall.current = inCall ? voice.type : null;
 	const say = (text, files) => {
-		if (inCall && files.length === 0 && voice.type(text)) return;
-		send(text, files);
+		send({
+			text,
+			...files.length === 0 ? {} : { files }
+		}, (typed) => liveCall.current?.(typed) ?? false);
 	};
 	const stopCall = useRef(voice.stop);
 	stopCall.current = voice.stop;
@@ -3358,7 +3714,10 @@ function Conversation({ composition, call, theme, words, onClose, keyboardOffset
 				onSuggestion: (text) => {
 					const choice = last?.choices?.find((one) => one.label === text)?.id;
 					if (choice === void 0) say(text, []);
-					else send(text, [], choice);
+					else send({
+						text,
+						choiceId: choice
+					});
 				},
 				bottom: typing || skin.powered_by_falcon ? 0 : insets.bottom,
 				children: inCall ? jsx(CallControls, {

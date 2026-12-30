@@ -1,4 +1,5 @@
-import type { Chat, ChatFile, ClientSession, ConnectOptions as CoreOptions, VideoCapture, VoicePlatform } from "./chat-core/index.js";
+import type { Chat, ChatFile, ClientSession, ConnectOptions as CoreOptions, Outgoing, Vars, VideoCapture, VoicePlatform } from "./chat-core/index.js";
+import type { OverrideFailed, PageEvent, VarsTold } from "./chat-react/shared.js";
 import type { ComponentType } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 /** Which chat, and who is in it. */
@@ -10,6 +11,37 @@ export interface ChatAddress {
     readonly person?: string;
     /** The company's own endpoint that exchanges its message key for a session. */
     readonly session?: () => Promise<ClientSession>;
+}
+export type { OverrideFailed, PageEvent, VarsTold };
+export interface PhoneMessage extends Outgoing {
+    readonly files?: ReadonlyArray<PickedFile>;
+}
+/** The app's own functions. One that throws is reported to `track`, and the
+ * chat goes on without it. */
+export interface PhoneOverrides {
+    /** Before a message is sent: change it, add `context` or `vars`, or answer
+     * null to block it. */
+    readonly beforeSend?: (message: PhoneMessage) => PhoneMessage | null | Promise<PhoneMessage | null>;
+    /** Who is signed in: a fresh token from the company's own server, or an
+     * empty string for nobody. Asked for each time the chat connects. */
+    readonly getIdentity?: () => string | Promise<string>;
+    /** Any of the chat's own words, by key. */
+    readonly translate?: (key: string, fallback: string) => string;
+    /** The events `onEvent` gets, and the functions here that failed. */
+    readonly track?: (event: PageEvent | OverrideFailed) => void;
+}
+/** What the app may give the chat and hear from it. */
+export interface ChatHooks {
+    /** Values for the agent's declared variables, for whoever is here now.
+     * Untrusted, and never a secret. A change goes with the next message. */
+    readonly vars?: Vars;
+    /** Which of `vars` were not taken: names, never values. */
+    readonly onVarsProblem?: (told: VarsTold) => void;
+    /** The open chat, for `identify`, `signOut` and `setVars`. Each connection
+     * gives a new one. `say` sends as if it had been typed. */
+    readonly onReady?: (chat: Chat, say: (text: string) => void) => void;
+    readonly onEvent?: (event: PageEvent) => void;
+    readonly overrides?: PhoneOverrides;
 }
 /** `connect` with the phone's own fetch, stream reader, UUIDs and voice. */
 export interface NativeConnectOptions extends Omit<CoreOptions, "fetcher" | "readStream" | "randomUUID" | "encodeBase64" | "voicePlatform"> {

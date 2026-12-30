@@ -20,7 +20,7 @@ at the end keeps your app on the release you tested.
 npx expo install expo-audio expo-crypto expo-document-picker expo-file-system \
   expo-image-manipulator expo-image-picker expo-secure-store expo-video \
   react-native-safe-area-context react-native-svg
-npm install github:FalconAgentStudio/chat-react-native#v0.1.1
+npm install github:FalconAgentStudio/chat-react-native#v0.2.0
 ```
 
 Add the plugin to `app.json`, then make a new native build (`npx expo run:ios`,
@@ -115,37 +115,48 @@ An agent set to record in the browser cannot take calls from the app.
 
 ## Signed-in people
 
-Everyone is an unknown visitor until your server says otherwise. Your server
-exchanges its message key for a session, and the app asks your server for it:
+Everyone is an unknown visitor until your server says otherwise. It says so with a
+sign-in token, the same one your website's chat uses. Turn on site sign-in in the web
+chat's settings, keep its key on your server, and have the app ask for a token:
 
 ```tsx
 <FalconChat
-  person={user.id}
-  session={async () => {
-    const answer = await fetch("https://www.example.com/api/chat-session", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${user.token}` },
-    });
-    if (!answer.ok) throw new Error("No chat session");
-    return answer.json();
+  person={user?.id}
+  overrides={{
+    getIdentity: async () => {
+      if (!user) return "";
+      const answer = await fetch("https://www.example.com/api/chat-token", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      if (!answer.ok) throw new Error("No chat token");
+      return (await answer.json()).token;
+    },
   }}
+  onReady={(chat) => (openChat.current = chat)}
   /* and the settings above */
 />
 ```
 
-On your server, check who is signed in, then send their id as `from`:
+On your server, check who is signed in, then sign a JWT with the key, HS256 only:
 
-```sh
-curl https://chat.example.com/v1/agents/YOUR_CHAT_KEY/sessions \
-  -H "Authorization: Bearer $MESSAGE_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"from": "user_123"}'
-```
+| Claim                    | What to give                                                                             |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `sub`                    | Your own stable id for the person.                                                       |
+| `aud`                    | The chat key, as in `agent`.                                                             |
+| `iat`, `exp`             | Now, and a few minutes later.                                                            |
+| `jti`                    | A new random id each time.                                                               |
+| `name`, `email`, `phone` | Optional. They fill in the person's contact.                                             |
+| Anything else, flat      | Optional. Facts about the person that the agent may rely on, as your server signed them. |
 
-Return the answer to the app unchanged. `person` is your own stable id for them.
-It keeps people apart on a shared phone and is not proof of anything. A different
-`person` opens a different chat. A chat opened with `session` is not kept on the
-phone.
+Return a fresh token each time the chat asks, an empty string when nobody is signed in,
+and throw when you could not find out. A chat kept on the phone stays hidden until the
+answer has been checked. No answer in 15 seconds counts as a failed call.
+
+`person` is your own stable id for them. It keeps people apart on a shared phone and is
+not proof of anything. A different `person` opens a different chat. If someone signs in
+or out while a chat stays open, call `chat.identify(token)`, or `chat.signOut()` for
+nobody, on the chat `onReady` gave you.
 
 When someone signs out, remove what the phone kept:
 
@@ -157,6 +168,48 @@ await forgetChat({ baseUrl, agent, person: user.id });
 
 Use the same `baseUrl` and `agent` as the chat, and leave `person` out if the chat
 had none.
+
+## Tell the agent about the person or the screen
+
+`vars` fills the variables your agent declares, by name. Values are text, numbers or
+booleans.
+
+```tsx
+<FalconChat
+  vars={{ orderId: "4471", plan: "gold", returning: true }}
+  onVarsProblem={(told) => console.warn(told)}
+  /* and the settings above */
+/>
+```
+
+**These values are untrusted.** Anyone can change what an app sends. They cannot fill a
+tool path, and a variable declared as trusted refuses them. Anything the agent must be
+able to rely on goes in the sign-in token, which only your server can sign. Never put a
+secret in `vars`.
+
+- They go with the start of the chat and with every message. A change goes with the next
+  message, without reconnecting. A voice call does not get them.
+- They belong to the person who is here. When someone else signs in they are dropped.
+  Give the next person's with `chat.identify(token, { vars })`, change `vars` after
+  calling `identify`, or change `person` and `vars` together.
+- Each value may be 1024 bytes once percent-encoded, and all of them 8192 together.
+  Over that, none are sent.
+- `onVarsProblem` gives names, never values. `ignored`: your agent declares no such
+  variable. `refused`: they were taken off for the chat to start or a message to go, for
+  example because one is declared trusted. `invalid`: a value was too long or of another kind.
+
+## Your own code around the chat
+
+| Setting                 | What it does                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onReady(chat, say)`    | The open chat, and `say(text)` to send as if it had been typed.                                                                                |
+| `onEvent(event)`        | `conversation.started`, `conversation.ended`, `message` and `identified`. What was said is left out unless the web chat's settings include it. |
+| `overrides.beforeSend`  | Changes a message, adds `context` or `vars` to it, or returns `null` to block it.                                                              |
+| `overrides.getIdentity` | Says who is signed in. See above.                                                                                                              |
+| `overrides.translate`   | `translate(key, fallback)` gives any of the chat's own words. Keep the function the same between renders.                                      |
+| `overrides.track`       | Everything `onEvent` gets, and which of these functions failed. The chat goes on without one that throws.                                      |
+
+`context` and `vars` do not reach a call: words typed during one join it as they are.
 
 ## Permissions
 
@@ -206,6 +259,8 @@ chat.close();
 
 - `delta` adds words to a reply, `replace` changes them, and `message` is the
   finished reply. Match them by `id`; the finished one always wins.
+- `connectNative` takes `vars` too. Change them with `chat.setVars(vars)`, and listen to
+  `chat.on("vars", …)` for the ones that were not taken.
 - To sign someone in, give `chat.identify(token)` a fresh site token made by your
   server. While `chat.unsure` is true, hide the chat.
 - To come back to a chat, keep `visitorId`, `visitorToken` and `resume` with

@@ -2,6 +2,7 @@ import type { components } from "../api.js";
 import { type ReplyFile } from "../reply-files/replyFiles.js";
 import { type ReadStream } from "./stream.js";
 import { type Owner, type OwnerRecord } from "./owner.js";
+import { type Vars, type VarsProblem } from "./vars.js";
 import type { StartVoiceOptions, VoiceCall, VoicePlatform } from "./voice.js";
 export type ClientSession = components["schemas"]["ClientSession"];
 export type ClientUpload = components["schemas"]["ClientUpload"];
@@ -31,6 +32,7 @@ export interface Outgoing {
     readonly text: string;
     readonly files?: ReadonlyArray<ChatFile>;
     readonly context?: Readonly<Record<string, string>>;
+    readonly vars?: Vars;
 }
 export interface Message {
     readonly id: string;
@@ -70,6 +72,7 @@ export interface ChatEvents {
     readonly moved: () => void;
     readonly ended: (end: ChatEnd) => void;
     readonly lapsed: () => void;
+    readonly vars: (problem: VarsProblem) => void;
 }
 export interface Proven {
     readonly conversation: string;
@@ -94,6 +97,7 @@ export interface ConnectOptions {
     readonly keptVisitorId?: string;
     readonly proven?: Proven;
     readonly owner?: OwnerRecord;
+    readonly vars?: Vars;
     readonly after?: string;
     readonly withCredentials?: boolean;
     readonly openStream?: (url: string, after?: string) => EventSourceLike;
@@ -115,10 +119,15 @@ export interface Chat {
     on<K extends keyof ChatEvents>(event: K, listener: ChatEvents[K]): () => void;
     send(message: string | Outgoing, visitorLineId?: string): Promise<void>;
     readonly identifying: boolean;
-    identify(proof: string | (() => Promise<ClientSession>)): Promise<void>;
+    identify(proof: string | (() => Promise<ClientSession>), options?: {
+        readonly vars?: Vars;
+    }): Promise<void>;
+    readonly vars: Vars;
+    setVars(vars: Vars): void;
     startAgain(): Promise<void>;
     signOut(options?: {
         readonly ifNamed?: boolean;
+        readonly vars?: Vars;
     }): Promise<void>;
     doubt(): void;
     mayBeProved(): void;
